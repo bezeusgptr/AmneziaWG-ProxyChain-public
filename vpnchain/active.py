@@ -208,7 +208,7 @@ class Manager:
             finally:
                 os.close(jfd)
             fd = private_open(self.config, os.O_RDWR)
-            conn = sqlite3.connect('file:' + str(self.db) + '?mode=rw', uri=True, timeout=1)
+            conn = sqlite3.connect(self.db.as_uri() + '?mode=rw', uri=True, timeout=1)
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute('BEGIN IMMEDIATE')
@@ -262,7 +262,7 @@ class Manager:
             dbfd = private_open(self.db)
             os.close(dbfd)
             fd = private_open(self.config, os.O_RDWR)
-            conn = sqlite3.connect('file:' + str(self.db) + '?mode=rw', uri=True, timeout=1)
+            conn = sqlite3.connect(self.db.as_uri() + '?mode=rw', uri=True, timeout=1)
             conn.row_factory = sqlite3.Row
             try:
                 conn.execute('BEGIN IMMEDIATE')

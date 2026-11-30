@@ -41,11 +41,18 @@ def valid_host(host):
 def checked_endpoint(value, *, origin=False):
     require(isinstance(value, str) and value.isascii() and not any(c.isspace() for c in value), 'BAD_ENDPOINT')
     url = urlsplit(value if origin else '//' + value)
-    require(not url.username and not url.password and not url.path and not url.query
+    require(url.username is None and url.password is None and not url.path and not url.query
             and not url.fragment and valid_host(url.hostname), 'BAD_ENDPOINT')
     require((url.scheme == 'https') if origin else not url.scheme, 'BAD_ENDPOINT')
     require((url.port is not None or origin) and 1 <= (url.port or 443) <= 65535, 'BAD_ENDPOINT')
     require(url.port != 0 and not url.netloc.endswith(':'), 'BAD_ENDPOINT')
+    if origin:
+        # Match the browser's serialized origin, not merely a parseable URL.
+        host = url.hostname or ''
+        numeric_tail = re.fullmatch(r'(?:[0-9]+|0[xX][0-9a-fA-F]+)', host.split('.')[-1])
+        require(not numeric_tail or re.fullmatch(r'[0-9.]+', host), 'BAD_ENDPOINT')
+        canonical = 'https://' + host + (f':{url.port}' if url.port not in (None, 443) else '')
+        require(value == canonical, 'BAD_ENDPOINT')
     return value
 
 

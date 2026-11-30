@@ -35,6 +35,41 @@ def test_response_policy_backend_and_proxy_preserve_same_origin():
     assert 'proxy_set_header X-Console-User $remote_user;' in template
 
 
+def test_chromium_serialization_matches_accepted_settings_origins():
+    from vpnchain.active import Rejected
+    from vpnchain.console_settings import checked_endpoint
+    playwright = pytest.importorskip('playwright.sync_api')
+    chromium = shutil.which('chromium') or shutil.which('google-chrome')
+    if not chromium:
+        pytest.skip('system Chromium unavailable')
+    canonical = ['https://console.example.invalid', 'https://console.example.invalid:18443',
+                 'https://192.0.2.10', 'https://192.0.2.10:18443']
+    rejected = ['https://console.example.invalid:443', 'https://CONSOLE.example.invalid',
+                'HTTPS://console.example.invalid', 'https://@console.example.invalid',
+                'https://:@console.example.invalid', 'https://console.example.invalid:018443',
+                'https://console.example.invalid?', 'https://console.example.invalid#',
+                'https://0x7f000001', 'https://example.123']
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chromium, headless=True,
+                                     args=['--disable-background-networking'])
+        try:
+            page = browser.new_page()
+            page.route('**/*', lambda route: route.abort())
+            values = page.evaluate('''urls => urls.map(url => {
+                try { return new URL(url).origin; } catch { return null; }
+            })''', canonical + rejected)
+            assert values[:len(canonical)] == canonical
+            for origin in canonical:
+                assert checked_endpoint(origin, origin=True) == origin
+            for origin in rejected:
+                with pytest.raises(Rejected):
+                    checked_endpoint(origin, origin=True)
+            print(json.dumps(dict(chromium=browser.version, settings_origins=canonical + rejected,
+                                  serialized_origins=values), sort_keys=True))
+        finally:
+            browser.close()
+
+
 @pytest.mark.parametrize('mode', ['backend', 'https-proxy'])
 def test_chromium_native_html_create_without_origin_override(tmp_path, mode):
     playwright = pytest.importorskip('playwright.sync_api')

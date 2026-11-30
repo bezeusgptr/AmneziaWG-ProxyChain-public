@@ -120,6 +120,106 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.load()
 
+    def test_noncanonical_origins_are_rejected_before_native_or_listen(self):
+        invalid = ('https://console.example.invalid:443', 'https://CONSOLE.example.invalid',
+                   'HTTPS://console.example.invalid', 'https://@console.example.invalid',
+                   'https://:@console.example.invalid', 'https://console.example.invalid:018443',
+                   'https://console.example.invalid?', 'https://console.example.invalid#',
+                   'https://0x7f000001', 'https://example.123')
+        for origin in invalid:
+            self.data['origin'] = origin
+            self.save()
+            with self.subTest(origin=origin):
+                with self.assertRaisesRegex(Rejected, '^SETTINGS_REJECTED$'):
+                    self.load()
+                with patch.object(console, 'Native') as native, patch.object(console, 'Server') as server:
+                    with self.assertRaisesRegex(Rejected, '^SETTINGS_REJECTED$'):
+                        console.create_server(self.path)
+                    native.assert_not_called()
+                    server.assert_not_called()
+        for origin in ('https://console.example.invalid', 'https://console.example.invalid:18443',
+                       'https://192.0.2.10', 'https://192.0.2.10:18443'):
+            self.data['origin'] = origin
+            self.save()
+            with self.subTest(canonical=origin):
+                self.assertEqual(self.load().origin, origin)
+        self.data['server_endpoint'] = '@example.invalid:51820'
+        self.save()
+        with self.assertRaisesRegex(Rejected, '^SETTINGS_REJECTED$'):
+            self.load()
+
+    def retarget_database(self, name):
+        target = self.f.root / name
+        self.f.db.rename(target)
+        self.f.db = target
+        self.data['db'] = str(target)
+        self.save()
+        settings = self.load()
+        self.assertEqual(settings.db, target)
+        manager = self.f.manager()
+        manager.verify()
+        return manager
+
+    def test_special_database_filenames_mutate_only_configured_database(self):
+        from vpnchain.console import Backend
+        for name in ('plain.sqlite', 'peers?copy.sqlite', 'peers#copy.sqlite', 'peers%3Fcopy.sqlite'):
+            with self.subTest(filename=name):
+                manager = self.retarget_database(name)
+                # The buggy raw URI selects this existing same-schema decoy instead.
+                decoy = self.f.root / ('peers?copy.sqlite' if '%' in name else 'peers')
+                decoy.write_bytes(self.f.db.read_bytes())
+                decoy.chmod(0o600)
+                before = decoy.read_bytes()
+                manager.mutate('disable', 'proof')
+                self.assertEqual(self.f.row()['enabled'], 0)
+                self.assertEqual(self.f.rt.peers, {fixtures.K1: fixtures.OWNER})
+                self.assertNotIn(fixtures.K2.encode(), self.f.conf.read_bytes())
+                self.assertEqual(next(r for r in Backend(manager).peers_with_activity()
+                                      if r['name'] == 'proof')['enabled'], 0)
+                manager.verify()
+                self.assertEqual(decoy.read_bytes(), before)
+                self.assertFalse((self.f.state / 'pending.json').exists())
+                manager.mutate('enable', 'proof')
+                decoy.unlink()
+
+    def test_special_database_filenames_recover_only_configured_database(self):
+        from vpnchain import active
+        for name in ('plain.sqlite', 'peers?copy.sqlite', 'peers#copy.sqlite', 'peers%3Fcopy.sqlite'):
+            for committed in (False, True):
+                with self.subTest(filename=name, committed=committed):
+                    manager = self.retarget_database(name)
+                    before_config = self.f.conf.read_bytes()
+                    original = active.replace_fd
+                    def crash(*args):
+                        if not committed:
+                            original(*args)
+                        raise SystemExit('PUBLIC-SIMULATED-CRASH')
+                    context = (patch.object(manager, 'clear_journal', crash) if committed else
+                               patch.object(active, 'replace_fd', crash))
+                    with context, self.assertRaises(SystemExit):
+                        manager.mutate('disable', 'proof')
+                    expected_config = self.f.conf.read_bytes() if committed else before_config
+                    expected_db = self.f.db.read_bytes()
+                    decoy = self.f.root / ('peers?copy.sqlite' if '%' in name else 'peers')
+                    decoy.write_bytes(expected_db)
+                    decoy.chmod(0o600)
+                    with fixtures.connect(decoy) as connection:
+                        connection.execute("UPDATE peers SET notes='PUBLIC-DECOY'")
+                    before = decoy.read_bytes()
+                    self.assertTrue((self.f.state / 'pending.json').exists())
+                    manager.recover()
+                    self.assertEqual(self.f.db.read_bytes(), expected_db)
+                    self.assertEqual(self.f.row()['enabled'], int(not committed))
+                    self.assertEqual(self.f.conf.read_bytes(), expected_config)
+                    self.assertEqual(self.f.rt.peers, {fixtures.K1: fixtures.OWNER} if committed else
+                                     {fixtures.K1: fixtures.OWNER, fixtures.K2: fixtures.TEST})
+                    self.assertEqual(decoy.read_bytes(), before)
+                    self.assertFalse((self.f.state / 'pending.json').exists())
+                    manager.verify()
+                    if committed:
+                        manager.mutate('enable', 'proof')
+                    decoy.unlink()
+
     def native(self):
         native = self.f.rt
         native.guard = lambda: None
